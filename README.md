@@ -2,7 +2,17 @@
 
 Docker container that downloads a WASM compiled file and running using [wasmedge](https://github.com/WasmEdge/WasmEdge) runtime. Available as an open web service in [Eyevinn Open Source Cloud](https://docs.osaas.io/osaas.wiki/Service%3A-WASM-Runner.html).
 
-[![Badge OSC](https://img.shields.io/badge/Evaluate-24243B?style=for-the-badge&logo=data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjQiIGhlaWdodD0iMjQiIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iMTIiIGZpbGw9InVybCgjcGFpbnQwX2xpbmVhcl8yODIxXzMxNjcyKSIvPgo8Y2lyY2xlIGN4PSIxMiIgY3k9IjEyIiByPSI3IiBzdHJva2U9ImJsYWNrIiBzdHJva2Utd2lkdGg9IjIiLz4KPGRlZnM%2BCjxsaW5lYXJHcmFkaWVudCBpZD0icGFpbnQwX2xpbmVhcl8yODIxXzMxNjcyIiB4MT0iMTIiIHkxPSIwIiB4Mj0iMTIiIHkyPSIyNCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgo8c3RvcCBzdG9wLWNvbG9yPSIjQzE4M0ZGIi8%2BCjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzREQzlGRiIvPgo8L2xpbmVhckdyYWRpZW50Pgo8L2RlZnM%2BCjwvc3ZnPgo%3D)](https://app.osaas.io/browse/eyevinn-wasm-runner)
+[![Badge OSC](https://img.shields.io/badge/Evaluate-24243B?style=for-the-badge&logo=data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjQiIGhlaWdodD0iMjQiIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iMTIiIGZpbGw9InVybCgjcGFpbnQwX2xpbmVhcl8yODIxXzMxNjcyKSIvPgo8Y2lyY2xlIGN4PSIxMiIgY3k9IjEyIiByPSI3IiBzdHJva2U9ImJsYWNrIiBzdHJva2Utd2lkdGg9IjIiLz4KPGRlZnM%2BCjxsaW5lYXJHcmFkaWVudCBpZD0icGFpbnQwX2xpbmVhcl8yODIxXzMxNjcyIiB4MT0iMTIiIHkxPSIwIiB4Mj0iMTIiIHkyPSIyNCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgo8c3RvcCBzdG9wLWNvbG9yPSIjQzE4M0ZGIi8%2BCjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzREQzlGRiIvPgo8L2xpbmVhckdyYWRpZW50Pgo8L2RlZnM%2BCjwvc3ZnPgo%3D)](https://app.osaas.io/browse/eyevinn-wasm-runner?create=1&utm_source=github&utm_medium=readme&utm_campaign=wasm-runner)
+
+## Supported WASM modules
+
+The runner starts `wasmedge` once per HTTP request, so the module must be a core WebAssembly module built for WASI preview 1 that exports `_start`. Rust (`wasm32-wasip1`), TinyGo (`-target wasm32-wasip1`) and C/C++ with a WASI SDK all produce such a module.
+
+Not supported are Spin (Fermyon) applications and any module that exports `wasi:http/incoming-handler`, WebAssembly components (Component Model, WASI preview 2), and in-container build steps. Spin is built on Wasmtime and has a different entry point, so a Spin build does not run here.
+
+The runner does not turn a failed start into an error status. It always answers 200 with whatever the module wrote to stdout.
+
+For several HTTP routes, use a Node.js, Python or Go My App instead.
 
 ## Usage
 
@@ -77,6 +87,55 @@ The WASM application `main.wasm` can now be invoked through the HTTP server on p
 % curl http://localhost:8080/
 Hello, world!
 ```
+
+### Binary and non-text responses
+
+By default the runner returns STDOUT as text with `Content-Type: text/plain; charset=utf-8`. A module that needs to return raw bytes with its own content type (for example an image) can opt in by starting STDOUT with a header block:
+
+```
+OSC-HTTP-Response: 1
+Content-Type: image/png
+
+<raw bytes>
+```
+
+- The first line must be exactly `OSC-HTTP-Response: 1`, followed by a newline (`\n` or `\r\n`). Output that does not start with it is returned as before.
+- `Content-Type` is required and may appear once. No other header is supported.
+- An empty line ends the header block. Everything after it is sent unmodified as the response body, with status 200.
+- If the block is malformed, the runner answers 500 with a `text/plain` message starting `Invalid OSC-HTTP-Response header block:` and the reason. The header block must end within the first 8192 bytes.
+
+Example in Rust, using only the standard library:
+
+```rust
+use std::io::Write;
+fn main() {
+    let png: &[u8] = include_bytes!("logo.png");
+    let mut out = std::io::stdout().lock();
+    out.write_all(b"OSC-HTTP-Response: 1\nContent-Type: image/png\n\n").unwrap();
+    out.write_all(png).unwrap();
+    out.flush().unwrap();
+}
+```
+
+```
+% curl -s http://localhost:8080/ -o out.png
+```
+
+## Environment Variables
+
+| Variable | Required | Description |
+| -------- | -------- | ----------- |
+| `WASM_URL` | Yes* | URL to a `.wasm` file to download and run. Mutually exclusive with `GITHUB_URL` / `GIT_URL`. |
+| `GITHUB_URL` | Yes* | URL to a GitHub repository containing a `.wasm` file. Mutually exclusive with `WASM_URL`. Alias for `GIT_URL`. |
+| `GIT_URL` | Yes* | URL to a Git repository containing a `.wasm` file. Supports a branch suffix (`#<branch>`). Mutually exclusive with `WASM_URL`. |
+| `GITHUB_TOKEN` | No | Personal access token for cloning private GitHub repositories. Alias for `GIT_TOKEN`. |
+| `GIT_TOKEN` | No | Personal access token for cloning private Git repositories. |
+| `CONFIG_SVC` | No | Hostname of the OSC parameter store service. When set alongside `OSC_ACCESS_TOKEN`, environment variables are loaded from the config service before the WASM module starts. |
+| `OSC_ACCESS_TOKEN` | No | OSC service access token. Required for config service integration (`CONFIG_SVC`). |
+| `OSC_REFRESH_TOKEN` | No | Set by the runner from the original `OSC_ACCESS_TOKEN` before the token exchange. |
+| `CONFIG_API_KEY` | No | API key for encrypted parameter store. When set alongside `OSC_ACCESS_TOKEN` and `CONFIG_SVC`, secret parameters are decrypted before being injected as environment variables. |
+
+\* Exactly one of `WASM_URL`, `GITHUB_URL`, or `GIT_URL` must be provided.
 
 ## Contributing
 
